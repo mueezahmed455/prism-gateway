@@ -1,0 +1,13 @@
+[package]
+name = "prism-gateway"
+version = "0.1.0"
+edition = "2024"
+description = "Multi-provider LLM inference gateway core in pure Rust: zero-copy SSE framing, sliding-window TPM budgets, pre-TTFT circuit-breaker failover, and W3C traceparent spans."
+
+[lib]
+name = "prism_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "prism-gateway"
+path = "src/main.rs"
