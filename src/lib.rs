@@ -1,6 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
+pub mod server;
+
 /// Zero-copy SSE framer yielding borrowed `data:` payloads across arbitrary chunk boundaries.
 #[derive(Default)]
 pub struct SseFramer {
@@ -142,13 +144,25 @@ impl TokenBudget {
         let q = self
             .entries
             .get_mut(&reservation.tenant)
-            .ok_or_else(|| GatewayError::UnknownReservation(reservation.id))?;
+            .ok_or(GatewayError::UnknownReservation(reservation.id))?;
         let entry = q
             .iter_mut()
             .find(|e| e.id == reservation.id)
-            .ok_or_else(|| GatewayError::UnknownReservation(reservation.id))?;
+            .ok_or(GatewayError::UnknownReservation(reservation.id))?;
         entry.tokens = actual_tokens;
         Ok(())
+    }
+
+    /// Milliseconds until the oldest active usage entry for `tenant` expires from the window.
+    pub fn retry_after_ms(&self, tenant: &str, now_ms: u64) -> u64 {
+        let Some(oldest) = self.entries.get(tenant).and_then(|q| q.front()) else {
+            return self.window_ms;
+        };
+        oldest
+            .timestamp_ms
+            .saturating_add(self.window_ms)
+            .saturating_sub(now_ms)
+            .max(1)
     }
 
     pub fn used(&mut self, tenant: &str, now_ms: u64) -> u64 {
@@ -197,7 +211,7 @@ impl Upstream {
         }
     }
 
-    fn is_available(&mut self, now_ms: u64) -> bool {
+    pub(crate) fn is_available(&mut self, now_ms: u64) -> bool {
         match self.state {
             BreakerState::Closed | BreakerState::HalfOpen => true,
             BreakerState::Open { opened_at_ms } => {
@@ -211,12 +225,12 @@ impl Upstream {
         }
     }
 
-    fn record_success(&mut self) {
+    pub(crate) fn record_success(&mut self) {
         self.consecutive_failures = 0;
         self.state = BreakerState::Closed;
     }
 
-    fn record_failure(&mut self, now_ms: u64) {
+    pub(crate) fn record_failure(&mut self, now_ms: u64) {
         self.consecutive_failures += 1;
         if self.state == BreakerState::HalfOpen
             || self.consecutive_failures >= self.failure_threshold
