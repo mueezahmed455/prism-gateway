@@ -242,6 +242,7 @@ pub enum StreamAttempt {
     },
     FailedMidStream {
         emitted_chunks: Vec<String>,
+        input_tokens: u64,
         partial_output_tokens: u64,
         ttft_ms: u64,
         reason: String,
@@ -391,13 +392,17 @@ impl CircuitRouter {
                 }
                 StreamAttempt::FailedMidStream {
                     emitted_chunks,
+                    input_tokens,
                     partial_output_tokens,
                     ttft_ms,
                     reason,
                 } => {
                     // ADR-002: never splice completions from a second model post-TTFT.
                     self.upstreams[idx].record_failure(now_ms);
-                    budget.reconcile(&reservation, partial_output_tokens)?;
+                    budget.reconcile(
+                        &reservation,
+                        input_tokens.saturating_add(partial_output_tokens),
+                    )?;
                     return Ok(RouteResult {
                         provider: name.clone(),
                         model: model.clone(),
@@ -409,7 +414,7 @@ impl CircuitRouter {
                             parent_span_id: trace.parent_id.clone(),
                             system: name,
                             model,
-                            input_tokens: 0,
+                            input_tokens,
                             output_tokens: partial_output_tokens,
                             ttft_ms: Some(ttft_ms),
                             failed_over,
@@ -571,6 +576,7 @@ mod tests {
                 called.push(p.to_string());
                 StreamAttempt::FailedMidStream {
                     emitted_chunks: vec!["partial ".into()],
+                    input_tokens: 40,
                     partial_output_tokens: 17,
                     ttft_ms: 60,
                     reason: "upstream reset".into(),
@@ -580,7 +586,9 @@ mod tests {
         assert_eq!(called, vec!["primary"]);
         assert_eq!(res.chunks, vec!["partial "]);
         assert_eq!(res.terminal_error.as_deref(), Some("upstream reset"));
-        assert_eq!(budget.used("t1", 1_000), 17);
+        assert_eq!(res.span.input_tokens, 40);
+        assert_eq!(res.span.output_tokens, 17);
+        assert_eq!(budget.used("t1", 1_000), 57);
     }
 
     #[test]
